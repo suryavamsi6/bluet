@@ -1,0 +1,118 @@
+name: Bluet audio benchmark experiment
+
+on:
+  pull_request:
+    paths: ['.github/workflows/audio-benchmark-experiment.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build identical release probes and run paired trials
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          root="$PWD"
+          work="$(mktemp -d)"
+          mkdir -p "$work/bin" "$root/benchmark-out"
+          rustup toolchain install 1.100.1 --profile minimal
+          cat >"$work/bin/pactl" <<'PY'
+          #!/usr/bin/env python3
+          import os, sys, time
+          if sys.argv[1:] == ["subscribe"]:
+              end = time.monotonic() + 2
+              with open(os.environ["BLUET_BENCH_EPOCH"], "w") as f:
+                  f.write(str(time.time_ns() // 1000))
+              while time.monotonic() < end:
+                  print("Event 'change' on sink #1", flush=True)
+                  time.sleep(0.02)
+              # No stream closure inside the measurement interval.
+              time.sleep(5)
+          elif sys.argv[1:] in (
+              ["--format=json", "list", "cards"],
+              ["--format=json", "list", "sinks"],
+          ):
+              print("[]")
+          else:
+              sys.exit(2)
+          PY
+          chmod 700 "$work/bin/pactl"
+          for variant in baseline draft; do
+            if [[ "$variant" == baseline ]]; then commit=0ce8440851da32a01818779809f002322fae620a; else commit=0823e10a4cde184bcf7b0f4911a76451704c63dc; fi
+            git fetch --no-tags --depth=1 origin "$commit"
+            test "$(git rev-parse FETCH_HEAD)" = "$commit"
+            mkdir -p "$work/$variant/src"
+            git show "$commit:src/audio.rs" > "$work/$variant/src/audio.rs"
+            cat > "$work/$variant/Cargo.toml" <<TOML
+          [package]
+          name = "bluet-bench-$variant"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          serde_json = "=1.0.154"
+          tokio = { version = "=1.54.1", features = ["rt", "macros", "sync", "time", "process", "io-util"] }
+          TOML
+            cat > "$work/$variant/src/main.rs" <<'RUST'
+          mod audio;
+          use std::{env, fs, time::{Duration, SystemTime, UNIX_EPOCH}};
+          #[tokio::main(flavor = "current_thread")]
+          async fn main() {
+              let (service, mut events) = audio::AudioService::start_default();
+              assert!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap().loading);
+              assert!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap().available);
+              let epoch_file = env::var("BLUET_BENCH_EPOCH").unwrap();
+              let epoch: u128 = tokio::time::timeout(Duration::from_secs(2), async {
+                  loop {
+                      if let Some(value) = fs::read_to_string(&epoch_file).ok().and_then(|s| s.parse().ok()) { break value; }
+                      tokio::time::sleep(Duration::from_millis(2)).await;
+                  }
+              }).await.unwrap();
+              let deadline = tokio::time::Instant::now() + Duration::from_millis(2700);
+              let mut latencies = Vec::new();
+              while let Ok(Some(snapshot)) = tokio::time::timeout_at(deadline, events.recv()).await {
+                  assert!(snapshot.available && !snapshot.loading);
+                  let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
+                  latencies.push(now.checked_sub(epoch).expect("wall clock moved backwards") / 1000);
+              }
+              let timely = latencies.iter().filter(|ms| **ms <= 750).count();
+              println!("first_snapshot_ms={} refresh_count={} missed_750ms={}", latencies.first().map_or("timeout".to_string(),u128::to_string), latencies.len(), timely == 0);
+              service.dispose().await;
+          }
+          RUST
+            # A shared target cache keeps the dependency builds identical, not the app binary.
+            CARGO_TARGET_DIR="$work/target" cargo +1.100.1 build --release --manifest-path "$work/$variant/Cargo.toml"
+            cp "$work/$variant/Cargo.lock" "$root/benchmark-out/$variant.lock"
+            printf '%s %s\n' "$variant" "$commit" >> "$root/benchmark-out/revisions.txt"
+          done
+          for run in 0 1 2 3 4 5; do
+            if (( run % 2 )); then order=(draft baseline); else order=(baseline draft); fi
+            for variant in "${order[@]}"; do
+              epoch="$work/epoch-$run-$variant"
+              label="$run-$variant"
+              # Bound the full process group so an orphaned baseline pactl cannot leak.
+              timeout --kill-after=1s 12s /usr/bin/time \
+                -f 'user_s=%U sys_s=%S wall_s=%e peak_rss_kib=%M' \
+                -o "$root/benchmark-out/$label.time" \
+                env PATH="$work/bin:$PATH" BLUET_BENCH_EPOCH="$epoch" \
+                "$work/target/release/bluet-bench-$variant" \
+                > "$root/benchmark-out/$label.out"
+            done
+          done
+          cd "$root/benchmark-out"
+          uname -a
+          rustup run 1.100.1 rustc -Vv
+          echo 'Trial 0 is warm-up. CPU/RSS are GNU time process resource measurements.'
+          for f in *.out; do printf '%s ' "$f"; cat "$f" "${f%.out}.time"; done | tee raw.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: audio-benchmark-raw
+          path: benchmark-out/
+          if-no-files-found: error
