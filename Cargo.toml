@@ -16,6 +16,8 @@ image = "0.25"
 serde = { version = "1", features = ["derive"] }
 signal-hook = "0.3"
 serde_json = "1"
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "io-util"] }
 zbus = { version = "6.3", features = ["tokio"] }
 

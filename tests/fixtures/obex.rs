@@ -1,3 +1,6 @@
+#[path = "inbound.rs"]
+mod inbound;
+
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -240,4 +243,5 @@ async fn private_bus_passes_only_the_selected_file_and_cleans_up_success_cancel_
         state.lock().unwrap().calls,
         ["CreateSession", "SendFile", "Cancel", "RemoveSession"]
     );
+    inbound::verify_receive(&bus).await;
 }

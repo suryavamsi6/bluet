@@ -1,6 +1,7 @@
 //! User-initiated outgoing Object Push, separate from the BlueZ system bus.
 //! One transaction owns its D-Bus connection and one session. Dropping the
-//! UI handle requests cancellation; no receiving agent is registered.
+//! UI handle requests cancellation; receiving has its own opt-in agent.
+pub mod inbound;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
