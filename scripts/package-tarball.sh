@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Package a built bluet binary as a relocatable tarball for any glibc Linux:
-#   dist/bluet-<version>-x86_64-linux.tar.gz and its .sha256
+#   dist/bluet-<version>-<architecture>-linux.tar.gz and its .sha256
 #
 # Usage: scripts/package-tarball.sh [path/to/bluet]   (default: target/release/bluet)
 set -euo pipefail

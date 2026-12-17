@@ -1,0 +1,96 @@
+name: Linux aarch64 preview
+
+# Preview artifacts only. This workflow cannot publish a release, a tag,
+# or an AUR package. Promotion is a separate release decision.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-ci.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'tests/**'
+      - 'assets/**'
+      - 'scripts/package-tarball.sh'
+      - 'packaging/linux/**'
+      - 'packaging/tarball/**'
+      - 'vendor/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  arm64:
+    name: Build and verify the aarch64 tarball natively
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Confirm native ARM64 and install build dependencies
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(dpkg --print-architecture)" = arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils dbus desktop-file-utils \
+            libfontconfig-dev libfreetype-dev libpulse-dev libvulkan-dev \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxcb-xkb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-22.04-arm
+
+      - name: Unit tests and private BlueZ transport
+        run: |
+          cargo test --release --locked --lib --bins
+          dbus-run-session -- sh -c \
+            'DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" cargo test --release --locked --test dbus_integration'
+
+      - name: Build native release binary and package it
+        run: |
+          cargo build --release --locked --bin bluet
+          ./scripts/package-tarball.sh
+
+      - name: Verify archive checksum, ELF, GLIBC and installation
+        shell: bash
+        run: |
+          archives=(dist/bluet-*-aarch64-linux.tar.gz)
+          test "${#archives[@]}" = 1
+          archive="${archives[0]}"
+          test -f "$archive"
+          (cd dist && sha256sum -c "$(basename "$archive").sha256")
+          work="$(mktemp -d)"
+          tar -xzf "$archive" -C "$work"
+          package="$work/$(basename "$archive" .tar.gz)"
+          binary="$package/bin/bluet"
+          test -x "$binary"
+          LC_ALL=C readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+AArch64'
+          highest="$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1)"
+          test -n "$highest"
+          dpkg --compare-versions "$highest" le 2.35
+          prefix="$work/prefix"
+          PREFIX="$prefix" "$package/install.sh"
+          cmp "$binary" "$prefix/bin/bluet"
+          desktop-file-validate "$prefix/share/applications/dev.bluet.manager.desktop"
+          PREFIX="$prefix" "$package/install.sh" --uninstall
+          test ! -e "$prefix/bin/bluet"
+
+      - name: Upload verified preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: bluet-aarch64-linux-preview
+          path: |
+            dist/bluet-*-aarch64-linux.tar.gz
+            dist/bluet-*-aarch64-linux.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14

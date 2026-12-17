@@ -1,4 +1,6 @@
-Bluet - native Bluetooth manager for Linux (x86_64, glibc 2.35 or newer)
+Bluet - native Bluetooth manager for Linux (glibc 2.35 or newer)
+
+Use the tarball whose filename matches your host architecture (uname -m).
 
 Run it in place:
     ./bin/bluet
